@@ -1,8 +1,8 @@
 {
-  "version": "0.1.8",
-  "file": "code-0.1.8.asar",
-  "size": 210765,
-  "sha256": "907a97cc4de64950683761181ad5ba886ce3c042d5781029705c7d309cfb9e6e",
+  "version": "0.1.9",
+  "file": "code-0.1.9.asar",
+  "size": 222968,
+  "sha256": "90fc0403c4f7293f3f1174559ed123812fcd036fc400e8557445961ac5705386",
   "minLauncher": "0.1.3",
-  "notes": "Inventario: toca la cantidad para ver sus movimientos. Cobro: la pantalla se bloquea mientras imprime para no registrar una venta dos veces."
+  "notes": "Inventario: lista de productos que no descuentan de nada. Cobro repetido ya no crea otra venta. Cierre de caja: confirma si cuentas $0 y avisa si falla el respaldo."
 }
