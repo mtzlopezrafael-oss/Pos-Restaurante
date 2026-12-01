@@ -3,12 +3,15 @@
 //     que se vinculan varios productos; vender cualquiera descuenta de ahi.
 //   - Por producto: los productos que se cuentan a si mismos.
 
-import { h, fill, call, btn, toast, plural, confirmDialog, multiSelectDialog } from '../ui.js';
+import { h, add, fill, call, safe, btn, toast, plural, openModal, confirmDialog, multiSelectDialog, dayAndClock } from '../ui.js';
 import { numpadDialog, textDialog } from '../keyboard.js';
 import { formDialog } from '../form.js';
 import { ordered } from '../order.js';
 
 let root = null;
+
+// Una cantidad de inventario. Puede ser negativa: se vendio mas de lo capturado.
+const amount = (n) => (n < 0 ? `−${-n}` : String(n));
 
 export async function mount(container) {
   root = container;
@@ -24,6 +27,9 @@ function paint({ items, products }) {
     btn('Merma', () => adjust(target, kind, 'waste')),
     btn('Contar', () => adjust(target, kind, 'count')),
   ];
+  // La cantidad es un boton: al tocarla se ve de donde salio ese numero.
+  const count = (target, kind) =>
+    h('button', { class: `count-btn num big ${target.stock <= 0 ? 'bad' : ''}`, type: 'button', onClick: safe(() => showMovements(target, kind)) }, amount(target.stock));
 
   fill(root,
     h('header', { class: 'page-head' },
@@ -33,6 +39,7 @@ function paint({ items, products }) {
           ? 'Todavía no se lleva inventario de nada.'
           : low ? `${low === 1 ? '1 inventario está' : `${low} inventarios están`} en su mínimo o por debajo.` : 'Todo está por encima de su mínimo.')),
       btn('Nuevo inventario compartido', createItem, 'btn-primary')),
+    total > 0 && h('p', { class: 'muted' }, 'Toca una cantidad para ver sus movimientos: qué venta la bajó, entradas, mermas y conteos.'),
 
     h('h2', null, 'Compartido entre productos'),
     items.length
@@ -43,7 +50,7 @@ function paint({ items, products }) {
               h('button', { class: 'cell-btn', type: 'button', onClick: () => editItem(item) },
                 h('strong', null, item.name),
                 h('small', null, item.product_count ? `Lo ${item.product_count === 1 ? 'usa' : 'usan'} ${plural(item.product_count, 'producto', 'productos')}` : 'Sin productos vinculados')),
-              h('span', { class: `num big ${item.stock <= 0 ? 'bad' : ''}` }, String(item.stock)),
+              count(item, 'item'),
               h('span', { class: 'num' }, String(item.stock_min)),
               h('span', { class: 'row-actions' }, adjustButtons(item, 'item'), btn('Productos', () => linkProducts(item))))))
       : h('p', { class: 'muted' }, 'Sirve para lo que usan varios productos, como un vaso de medio litro: lo creas, dices cuántos hay y eliges qué productos lo usan. Al vender cualquiera de ellos se descuenta de aquí.'),
@@ -55,7 +62,7 @@ function paint({ items, products }) {
         products.map((product) =>
           h('div', { class: `tr cols-stock ${product.low ? 'low' : ''}` },
             h('span', { class: 'with-dot', style: { '--cat': product.category_color } }, h('strong', null, product.name), h('small', null, product.category_name)),
-            h('span', { class: `num big ${product.stock <= 0 ? 'bad' : ''}` }, String(product.stock)),
+            count(product, 'product'),
             h('span', { class: 'num' }, String(product.stock_min)),
             h('span', { class: 'row-actions' }, adjustButtons(product, 'product'))))),
     ],
@@ -79,6 +86,65 @@ async function adjust(target, kind, type) {
     : await call('inventory.adjust', { productId: target.id, type, qty });
   toast(text.done);
   paint(lists);
+}
+
+// ---------- Movimientos ----------
+// Lista, del mas nuevo al mas viejo, todo lo que cambio la cantidad de un
+// inventario. Sirve para revisar un numero que no cuadra: se ve que venta
+// (folio) desconto, cuanto, y cuanto quedo despues.
+const signed = (n) => (n > 0 ? `+${n}` : amount(n));
+
+function describe(row) {
+  const before = row.after - row.delta;
+  switch (row.reason) {
+    case 'sale':
+      return { title: `Venta, folio ${row.order_id}`, detail: (row.lines || []).map((line) => `${line.qty} ${line.name}`).join(', ') };
+    case 'cancel':
+      return { title: `Venta cancelada, folio ${row.order_id}`, detail: 'Regresó al inventario lo que esa venta había descontado.' };
+    case 'purchase':
+      return { title: 'Entrada', detail: '' };
+    case 'waste':
+      return { title: 'Merma', detail: '' };
+    default:
+      return { title: 'Conteo', detail: `El sistema decía ${amount(before)} y se contaron ${row.after}.` };
+  }
+}
+
+function todayText({ sold, purchase, waste, adjust }) {
+  const parts = [];
+  if (sold > 0) parts.push(`${sold} ${sold === 1 ? 'vendido' : 'vendidos'}`);
+  if (sold < 0) parts.push(`${-sold} de regreso por ventas canceladas`);
+  if (purchase) parts.push(`${purchase} de entrada`);
+  if (waste) parts.push(`${waste} de merma`);
+  if (adjust) parts.push(`${signed(adjust)} por conteo`);
+  return parts.length ? `Hoy: ${parts.join(', ')}.` : 'Hoy no ha tenido movimientos.';
+}
+
+async function showMovements(target, kind) {
+  const data = await call('inventory.movements', { kind, id: target.id });
+  openModal((box, close) => {
+    add(box,
+      h('h2', null, `Movimientos de ${data.name}`),
+      h('p', { class: 'modal-text' }, `Hay ${amount(data.stock)}. ${todayText(data.today)}`,
+        data.pending > 0 && ` Además hay ${data.pending} en cuentas abiertas: se descuentan hasta que se cobren.`),
+      data.rows.length
+        ? h('div', { class: 'table hist' },
+            h('div', { class: 'tr th cols-hist' }, h('span', null, 'Cuándo'), h('span', null, 'Movimiento'), h('span', null, 'Cambio'), h('span', null, 'Quedaron')),
+            data.rows.map((row) => {
+              const { title, detail } = describe(row);
+              return h('div', { class: 'tr cols-hist' },
+                h('span', { class: 'muted' }, dayAndClock(row.created_at)),
+                h('span', null, h('strong', null, title), detail && h('small', null, detail)),
+                h('span', { class: 'num' }, signed(row.delta)),
+                h('span', { class: `num ${row.after <= 0 ? 'bad' : ''}` }, amount(row.after)));
+            }))
+        : h('p', { class: 'muted' }, 'Todavía no tiene movimientos: nadie le ha registrado entradas, mermas, conteos ni ventas.'),
+      h('div', { class: 'modal-actions' },
+        data.more && h('span', { class: 'muted' }, `Se muestran los últimos ${data.rows.length} movimientos.`),
+        h('span', { class: 'spacer' }),
+        btn('Cerrar', close, 'btn-primary'))
+    );
+  }, { size: 'lg' });
 }
 
 // ---------- Inventario compartido ----------

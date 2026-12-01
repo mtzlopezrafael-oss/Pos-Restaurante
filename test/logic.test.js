@@ -145,7 +145,7 @@ test('inventario: entrada, merma y conteo', () => {
   inventory.adjust({ productId: refresco.id, type: 'count', qty: 4 });
   assert.equal(stockOf(), 4);
   assert.equal(inventory.list().products[0].id, refresco.id); // stock bajo aparece primero
-  assert.equal(inventory.movements({ productId: refresco.id }).length, 3);
+  assert.equal(inventory.movements({ kind: 'product', id: refresco.id }).rows.length, 3);
   assert.throws(() => inventory.adjust({ productId: find('Taco').id, type: 'purchase', qty: 1 }), /no lleva inventario/);
 });
 
@@ -207,6 +207,67 @@ test('inventario compartido: varios productos descuentan del mismo', () => {
   assert.equal(db.prepare('SELECT stock FROM stock_items WHERE id = ?').get(vaso.id).stock, 8);
   assert.throws(() => inventory.adjustItem({ itemId: vaso.id, type: 'purchase', qty: 1 }), /ya no existe/);
   assert.throws(() => inventory.saveItem({ name: '   ' }), /Falta/);
+});
+
+test('historial de movimientos: explica como se llego a la cantidad', () => {
+  const { inventory, orders, cash, find } = setup();
+  cash.open({ openingCash: 0 });
+  inventory.saveItem({ name: 'Vaso', stockMin: 0 });
+  const vaso = inventory.list().items[0];
+  const fresca = find('Agua fresca');
+  const cafe = find('Café de olla');
+  const refresco = find('Refresco 600 ml'); // inventario propio, empieza en 24
+  inventory.setItemProducts({ itemId: vaso.id, productIds: [fresca.id, cafe.id] });
+
+  inventory.adjustItem({ itemId: vaso.id, type: 'purchase', qty: 50 }); // 50
+  const first = orders.pay({ // 3 aguas + 2 cafes = 5 vasos; el taco y el refresco no usan vaso -> 45
+    items: [{ productId: fresca.id, qty: 3 }, { productId: find('Taco').id, qty: 1 }, { productId: cafe.id, qty: 2 }, { productId: refresco.id, qty: 4 }],
+    method: 'card',
+  });
+  inventory.adjustItem({ itemId: vaso.id, type: 'waste', qty: 2 }); // 43
+  const second = orders.pay({ items: [{ productId: fresca.id, qty: 1 }], method: 'card' }); // 42
+  orders.cancel(second.id); // 43
+  inventory.adjustItem({ itemId: vaso.id, type: 'count', qty: 40 }); // 40
+
+  const history = inventory.movements({ kind: 'item', id: vaso.id });
+  assert.equal(history.name, 'Vaso');
+  assert.equal(history.stock, 40);
+  // Del mas nuevo al mas viejo; una venta es un solo renglon aunque use varios vasos.
+  assert.deepEqual(
+    history.rows.map((row) => [row.reason, row.delta, row.after]),
+    [['adjust', -3, 40], ['cancel', 1, 43], ['sale', -1, 42], ['waste', -2, 43], ['sale', -5, 45], ['purchase', 50, 50]]
+  );
+  // La venta dice su folio y solo los productos que usaron este vaso.
+  const sale = history.rows[4];
+  assert.equal(sale.order_id, first.id);
+  assert.deepEqual(sale.lines, [{ name: 'Agua fresca', qty: 3 }, { name: 'Café de olla', qty: 2 }]);
+  assert.deepEqual(history.today, { sold: 5, purchase: 50, waste: 2, adjust: -3 });
+  assert.equal(history.more, false);
+
+  // Si despues se desvincula un producto, ya no se puede saber cuales usaron
+  // el vaso en esa venta: se muestra la cuenta completa.
+  inventory.setItemProducts({ itemId: vaso.id, productIds: [fresca.id] });
+  assert.equal(inventory.movements({ kind: 'item', id: vaso.id }).rows[4].lines.length, 4);
+
+  // Inventario propio de un producto.
+  const own = inventory.movements({ kind: 'product', id: refresco.id });
+  assert.deepEqual(own.rows.map((row) => [row.reason, row.delta, row.after]), [['sale', -4, 20]]);
+  assert.equal(own.today.sold, 4);
+
+  // Una cuenta abierta todavia no descuenta: se avisa aparte y baja al cobrarla.
+  const mesa = orders.save({ label: 'Mesa 1', items: [{ productId: fresca.id, qty: 2 }, { productId: refresco.id, qty: 1 }] });
+  assert.equal(inventory.movements({ kind: 'item', id: vaso.id }).pending, 2);
+  assert.equal(inventory.movements({ kind: 'product', id: refresco.id }).pending, 1);
+  assert.equal(inventory.list().items[0].stock, 40);
+  orders.pay({ id: mesa.id, label: 'Mesa 1', items: [{ productId: fresca.id, qty: 2 }, { productId: refresco.id, qty: 1 }], method: 'card' });
+  const paid = inventory.movements({ kind: 'item', id: vaso.id });
+  assert.equal(paid.pending, 0);
+  assert.equal(paid.stock, 38);
+  assert.deepEqual([paid.rows[0].reason, paid.rows[0].delta, paid.rows[0].after], ['sale', -2, 38]);
+
+  // Consultar el historial no cambia nada.
+  assert.equal(inventory.list().items[0].stock, 38);
+  assert.throws(() => inventory.movements({ kind: 'item', id: 999 }), /ya no existe/);
 });
 
 test('reporte de ventas del dia', () => {

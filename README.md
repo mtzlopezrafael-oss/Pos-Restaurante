@@ -10,7 +10,7 @@ Windows más nuevos), todo local: una sola computadora, sin servidor y sin inter
 - **Cobro**: efectivo (con cambio y billetes sugeridos), tarjeta o transferencia.
 - **Caja**: fondo inicial, entradas y salidas de efectivo, cierre con arqueo, reimpresión y cancelación de ventas.
 - **Productos**: alta y edición del menú. "Juntar parecidos" acomoda la lista (aquí y en Venta) para que queden juntos los nombres que comparten palabras; solo cambia el orden en pantalla.
-- **Inventario**: propio de un producto (refrescos, agua) o compartido: un inventario como "Vaso 1/2 litro" al que se vinculan varios productos, y vender cualquiera descuenta del mismo. Se descuenta al cobrar y se regresa al cancelar.
+- **Inventario**: propio de un producto (refrescos, agua) o compartido: un inventario como "Vaso 1/2 litro" al que se vinculan varios productos, y vender cualquiera descuenta del mismo. Se descuenta al cobrar y se regresa al cancelar. Al tocar la cantidad de un inventario se ven sus movimientos: qué venta (folio) la bajó, entradas, mermas y conteos, con lo que quedó después de cada uno.
 - **Reportes**: vendido, forma de pago, por día y lo más vendido.
 - **Ticket y cajón**: comandos ESC/POS directos a la impresora térmica; el cajón se abre por la impresora.
 

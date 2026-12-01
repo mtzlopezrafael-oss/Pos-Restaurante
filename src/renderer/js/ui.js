@@ -130,6 +130,12 @@ export function openModal(build, { size = 'md', onKey = null } = {}) {
   return close;
 }
 
+// Ventana sin botones que tapa la pantalla mientras termina una operacion que
+// puede tardar (cobrar e imprimir). Regresa la funcion que la quita.
+export function busyModal(title, message = '') {
+  return openModal((box) => add(box, h('h2', null, title), message && h('p', { class: 'modal-text' }, message)), { size: 'sm' });
+}
+
 // Pregunta de si/no. Regresa una promesa: true si acepto, false si no.
 export function confirmDialog({ title, message, okText = 'Aceptar', cancelText = 'Cancelar', danger = false }) {
   return new Promise((resolve) => {

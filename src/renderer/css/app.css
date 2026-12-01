@@ -284,6 +284,16 @@ small { font-size: 13px; font-weight: 400; }
 .cell-btn strong, .cell-btn small { display: block; }
 .cell-btn small { color: var(--muted); }
 .th.cols-item > span:nth-child(2), .th.cols-item > span:nth-child(3) { text-align: right; }
+/* La cantidad de un inventario es un boton (abre sus movimientos): la linea
+   punteada avisa que se puede tocar. */
+.count-btn { width: 100%; min-height: 48px; padding: 0 2px; background: none; border: 0; border-bottom: 2px dotted var(--line); }
+/* Historial de movimientos: la lista se desplaza; titulo y boton quedan fijos. */
+.cols-hist { grid-template-columns: 96px 1fr 64px 76px; }
+.th.cols-hist > span:nth-child(n+3) { text-align: right; }
+.table.hist { max-height: calc(96vh - 220px); overflow-y: auto; }
+.hist .tr { min-height: 46px; }
+.hist strong, .hist small { display: block; }
+.hist small { color: var(--muted); }
 .cols-tap { grid-template-columns: 60px 1.2fr 1.2fr 64px 76px 1.5fr 44px; }
 .tap-log { margin-top: 12px; }
 .tap-log .tr { min-height: 32px; padding: 2px 12px; font-size: 14px; }

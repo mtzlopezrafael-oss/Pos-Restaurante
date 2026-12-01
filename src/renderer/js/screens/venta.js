@@ -1,6 +1,6 @@
 // Pantalla de venta: menu a la izquierda, cuenta (ticket) a la derecha.
 
-import { h, add, fill, money, plural, call, safe, btn, toast, openModal, confirmDialog, choiceDialog, clock, METHOD } from '../ui.js';
+import { h, add, fill, money, plural, call, safe, btn, toast, openModal, busyModal, confirmDialog, choiceDialog, clock, METHOD } from '../ui.js';
 import { amountState, numpadKeys, physicalToNumpad, textDialog } from '../keyboard.js';
 import { ordered } from '../order.js';
 
@@ -425,7 +425,19 @@ async function pay() {
   if (!choice) return;
 
   const wasOpen = Boolean(ticket.id);
-  const { order, printError } = await call('orders.pay', { ...payload(), ...choice });
+  // La venta se guarda al instante, pero la respuesta llega hasta que sale el
+  // ticket. Mientras tanto una ventana tapa la pantalla: sin ella, con una
+  // impresora lenta la cuenta seguia a la vista y se podia tocar un producto y
+  // cobrar de nuevo, y la misma venta quedaba registrada (y descontada del
+  // inventario) dos veces.
+  const unblock = busyModal('Cobrando…', 'Guardando la venta e imprimiendo el ticket.');
+  let paid;
+  try {
+    paid = await call('orders.pay', { ...payload(), ...choice });
+  } finally {
+    unblock();
+  }
+  const { order, printError } = paid;
   if (wasOpen) openCount = Math.max(0, openCount - 1);
   resetTicket();
   products = await call('catalog.listProducts'); // el inventario cambio

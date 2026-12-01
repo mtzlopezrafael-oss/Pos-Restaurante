@@ -62,8 +62,95 @@ module.exports = function createInventory(db) {
     return list();
   });
 
-  function movements({ productId }) {
-    return db.prepare('SELECT * FROM stock_movements WHERE product_id = ? ORDER BY id DESC LIMIT 50').all(productId);
+  // ---------- Historial de movimientos (solo lee) ----------
+  // Explica como llego un inventario al numero que muestra: cada venta,
+  // cancelacion, entrada, merma y conteo, del mas nuevo al mas viejo, con lo
+  // que quedo despues de cada uno.
+  //   kind 'item'     inventario compartido   (bitacora stock_item_movements)
+  //   kind 'product'  inventario propio de un producto   (stock_movements)
+  const HISTORY_LIMIT = 80;
+
+  function movements({ kind, id }) {
+    const shared = kind === 'item';
+    const owner = shared ? db.prepare('SELECT * FROM stock_items WHERE id = ?').get(id) : productById.get(id);
+    if (!owner) throw new UserError('Ese inventario ya no existe.');
+    const table = shared ? 'stock_item_movements' : 'stock_movements';
+    const column = shared ? 'item_id' : 'product_id';
+
+    // Una cuenta con tres aguas deja tres renglones en la bitacora del mismo
+    // vaso: aqui se juntan en uno por venta (GROUP BY), con la suma.
+    const rows = db
+      .prepare(
+        `SELECT MAX(id) AS id, reason, order_id, SUM(delta) AS delta, MAX(created_at) AS created_at
+           FROM ${table}
+          WHERE ${column} = ?
+          GROUP BY COALESCE(order_id || '-' || reason, 'm' || id)
+          ORDER BY 1 DESC
+          LIMIT ?`
+      )
+      .all(id, HISTORY_LIMIT);
+
+    // "Quedaron": se parte de lo que hay ahora y se camina hacia atras.
+    let after = owner.stock;
+    for (const row of rows) {
+      row.after = after;
+      after -= row.delta;
+    }
+
+    // En un inventario compartido, que productos de esa cuenta lo usaron.
+    if (shared) {
+      const linesOf = db.prepare(
+        `SELECT oi.name, oi.qty,
+                EXISTS (SELECT 1 FROM product_stock_items l WHERE l.product_id = oi.product_id AND l.item_id = ?) AS linked
+           FROM order_items oi WHERE oi.order_id = ? ORDER BY oi.id`
+      );
+      for (const row of rows) {
+        if (row.order_id == null) continue;
+        const lines = linesOf.all(id, row.order_id);
+        const mine = lines.filter((line) => line.linked);
+        const pieces = mine.reduce((sum, line) => sum + line.qty, 0);
+        // Si los productos vinculados hoy no explican la cantidad (los vinculos
+        // cambiaron despues de esa venta), se muestra la cuenta completa.
+        row.lines = (pieces === Math.abs(row.delta) ? mine : lines).map(({ name, qty }) => ({ name, qty }));
+      }
+    }
+
+    // Resumen de hoy, para cuadrar contra un conteo fisico.
+    const today = { sale: 0, cancel: 0, purchase: 0, waste: 0, adjust: 0 };
+    const sums = db
+      .prepare(
+        `SELECT reason, SUM(delta) AS delta FROM ${table}
+          WHERE ${column} = ? AND date(created_at, 'localtime') = date('now', 'localtime')
+          GROUP BY reason`
+      )
+      .all(id);
+    for (const sum of sums) today[sum.reason] = sum.delta;
+
+    // Piezas en cuentas abiertas (mesas sin cobrar): todavia no se descuentan,
+    // porque el inventario baja al cobrar, no al guardar la cuenta.
+    const { pending } = db
+      .prepare(
+        shared
+          ? `SELECT COALESCE(SUM(oi.qty * l.qty), 0) AS pending
+               FROM order_items oi
+               JOIN orders o ON o.id = oi.order_id AND o.status = 'open'
+               JOIN product_stock_items l ON l.product_id = oi.product_id
+              WHERE l.item_id = ?`
+          : `SELECT COALESCE(SUM(oi.qty), 0) AS pending
+               FROM order_items oi
+               JOIN orders o ON o.id = oi.order_id AND o.status = 'open'
+              WHERE oi.product_id = ?`
+      )
+      .get(id);
+
+    return {
+      name: owner.name,
+      stock: owner.stock,
+      pending,
+      rows,
+      more: rows.length === HISTORY_LIMIT,
+      today: { sold: -(today.sale + today.cancel), purchase: today.purchase, waste: -today.waste, adjust: today.adjust },
+    };
   }
 
   // ---------- Inventario compartido ----------
