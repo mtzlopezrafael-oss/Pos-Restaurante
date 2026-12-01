@@ -19,7 +19,7 @@ const http = require('http');
 const fs = require('original-fs');
 const path = require('path');
 const { REPO } = require('./update-config');
-const { VERSION, BUNDLE, newer, hashOf, sha256, readState, writeState } = require('./update-state');
+const { VERSION, BUNDLE, newer, hashOf, sha256, readState, writeState, dropPending } = require('./update-state');
 
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_BUNDLE_BYTES = 30 * 1024 * 1024;
@@ -114,7 +114,13 @@ function createUpdater({ boot, version }) {
 
     if (!newer(manifest.version, version)) {
       ready = null;
-      set({ ...found, state: 'current', version: null, message: `Tienes la versión más reciente (${version}).` });
+      // Ya no se ofrece nada mas nuevo que esto. Si habia una descarga
+      // esperando el reinicio, esa version se retiro: se descarta.
+      const dropped = dropPending(boot.updatesDir, version);
+      const message = dropped
+        ? `La versión ${dropped} se retiró y ya no se va a instalar. Sigues en la ${version}.`
+        : `Tienes la versión más reciente (${version}).`;
+      set({ ...found, state: 'current', version: null, message });
       return;
     }
     const state = readState(boot.updatesDir);

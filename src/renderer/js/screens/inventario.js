@@ -19,7 +19,8 @@ export async function mount(container) {
   paint(await call('inventory.list'));
 }
 
-function paint({ items, products }) {
+function paint(lists) {
+  const { items, products, untracked } = lists;
   const low = items.filter((i) => i.low).length + products.filter((p) => p.low).length;
   const total = items.length + products.length;
   const adjustButtons = (target, kind) => [
@@ -66,7 +67,15 @@ function paint({ items, products }) {
             h('span', { class: 'num' }, String(product.stock_min)),
             h('span', { class: 'row-actions' }, adjustButtons(product, 'product'))))),
     ],
-    products.length === 0 && h('p', { class: 'muted' }, 'Para contar un producto por pieza (un refresco, un agua embotellada), activa "Lleva inventario propio" al editarlo en Productos.')
+    products.length === 0 && h('p', { class: 'muted' }, 'Para contar un producto por pieza (un refresco, un agua embotellada), activa "Lleva inventario propio" al editarlo en Productos.'),
+
+    // Solo tiene sentido avisar si ya se lleva inventario de algo.
+    total > 0 && untracked.length > 0 && [
+      h('h2', null, 'Sin inventario'),
+      h('div', { class: 'card card-row' },
+        h('p', null, `${untracked.length === 1 ? '1 producto no descuenta' : `${untracked.length} productos no descuentan`} de ningún inventario al venderse. Está bien para lo que no lleva vaso ni envase; revisa que no falte ninguno que sí lleve.`),
+        btn('Ver cuáles', () => showUntracked(lists))),
+    ]
   );
 }
 
@@ -98,7 +107,8 @@ function describe(row) {
   const before = row.after - row.delta;
   switch (row.reason) {
     case 'sale':
-      return { title: `Venta, folio ${row.order_id}`, detail: (row.lines || []).map((line) => `${line.qty} ${line.name}`).join(', ') };
+      // row.lines es la cuenta completa (solo viene en inventarios compartidos).
+      return { title: `Venta, folio ${row.order_id}`, detail: row.lines ? `Cuenta: ${row.lines.map((line) => `${line.qty} ${line.name}`).join(', ')}` : '' };
     case 'cancel':
       return { title: `Venta cancelada, folio ${row.order_id}`, detail: 'Regresó al inventario lo que esa venta había descontado.' };
     case 'purchase':
@@ -144,6 +154,62 @@ async function showMovements(target, kind) {
         h('span', { class: 'spacer' }),
         btn('Cerrar', close, 'btn-primary'))
     );
+  }, { size: 'lg' });
+}
+
+// ---------- Productos sin inventario ----------
+// Lista los productos que se venden sin descontar de nada y deja vincular
+// cualquiera ahi mismo. Un producto que usa vaso y no esta vinculado no falla
+// ni avisa: simplemente el vaso nunca baja. Aqui es donde se nota.
+function showUntracked(lists) {
+  let current = lists;
+  openModal((box, close) => {
+    const body = h('div', { class: 'multi' });
+    const counter = h('span', { class: 'muted' });
+
+    const link = async (product) => {
+      if (!current.items.length) {
+        toast('Primero crea un inventario compartido.');
+        return;
+      }
+      const chosen = await multiSelectDialog({
+        title: `¿De qué descuenta ${product.name}?`,
+        hint: 'Cada venta de este producto descuenta 1 de cada inventario marcado.',
+        groups: [{ label: 'Inventarios compartidos', options: current.items.map((item) => ({ value: item.id, label: item.name })) }],
+        selected: [],
+      });
+      if (!chosen || !chosen.length) return;
+      await call('inventory.setProductItems', { productId: product.id, itemIds: chosen });
+      current = await call('inventory.list');
+      paint(current); // la pantalla de atras tambien cambia
+      toast(`${product.name} ya descuenta de inventario`);
+      if (current.untracked.length) render();
+      else close();
+    };
+
+    function render() {
+      const groups = new Map(); // categoria -> sus productos
+      for (const product of current.untracked) {
+        if (!groups.has(product.category_name)) groups.set(product.category_name, []);
+        groups.get(product.category_name).push(product);
+      }
+      fill(body,
+        [...groups].map(([category, list]) => [
+          h('div', { class: 'multi-head' }, h('strong', null, category)),
+          h('div', { class: 'choices', style: { '--cols': '3' } },
+            ordered(list).map((product) =>
+              h('button', { class: 'choice has-color', type: 'button', style: { '--cat': product.category_color }, onClick: safe(() => link(product)) }, product.name))),
+        ]));
+      counter.textContent = plural(current.untracked.length, 'producto', 'productos');
+    }
+
+    add(box,
+      h('h2', null, 'Productos que no descuentan de ningún inventario'),
+      h('p', { class: 'modal-text' }, 'Si alguno lleva vaso, tapa o envase, tócalo para elegir de qué inventario descuenta. Los que no llevan nada se quedan así.'),
+      body,
+      h('div', { class: 'modal-actions' }, counter, h('span', { class: 'spacer' }), btn('Cerrar', close, 'btn-primary'))
+    );
+    render();
   }, { size: 'lg' });
 }
 

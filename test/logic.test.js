@@ -237,17 +237,22 @@ test('historial de movimientos: explica como se llego a la cantidad', () => {
     history.rows.map((row) => [row.reason, row.delta, row.after]),
     [['adjust', -3, 40], ['cancel', 1, 43], ['sale', -1, 42], ['waste', -2, 43], ['sale', -5, 45], ['purchase', 50, 50]]
   );
-  // La venta dice su folio y solo los productos que usaron este vaso.
+  // La venta dice su folio y la cuenta completa. No senala cuales productos
+  // usaron el vaso: la bitacora no lo guarda y deducirlo puede mentir.
   const sale = history.rows[4];
   assert.equal(sale.order_id, first.id);
-  assert.deepEqual(sale.lines, [{ name: 'Agua fresca', qty: 3 }, { name: 'Café de olla', qty: 2 }]);
+  assert.deepEqual(sale.lines, [
+    { name: 'Agua fresca', qty: 3 }, { name: 'Taco', qty: 1 }, { name: 'Café de olla', qty: 2 }, { name: 'Refresco 600 ml', qty: 4 },
+  ]);
   assert.deepEqual(history.today, { sold: 5, purchase: 50, waste: 2, adjust: -3 });
   assert.equal(history.more, false);
 
-  // Si despues se desvincula un producto, ya no se puede saber cuales usaron
-  // el vaso en esa venta: se muestra la cuenta completa.
+  // Cambiar los vinculos despues no cambia lo que el historial dice de esa venta.
   inventory.setItemProducts({ itemId: vaso.id, productIds: [fresca.id] });
-  assert.equal(inventory.movements({ kind: 'item', id: vaso.id }).rows[4].lines.length, 4);
+  assert.deepEqual(inventory.movements({ kind: 'item', id: vaso.id }).rows[4].lines, sale.lines);
+  inventory.setItemProducts({ itemId: vaso.id, productIds: [find('Taco').id] });
+  assert.deepEqual(inventory.movements({ kind: 'item', id: vaso.id }).rows[4].lines, sale.lines);
+  inventory.setItemProducts({ itemId: vaso.id, productIds: [fresca.id] });
 
   // Inventario propio de un producto.
   const own = inventory.movements({ kind: 'product', id: refresco.id });
@@ -268,6 +273,69 @@ test('historial de movimientos: explica como se llego a la cantidad', () => {
   // Consultar el historial no cambia nada.
   assert.equal(inventory.list().items[0].stock, 38);
   assert.throws(() => inventory.movements({ kind: 'item', id: 999 }), /ya no existe/);
+});
+
+test('productos que no descuentan de ningun inventario', () => {
+  const { inventory, catalog, find } = setup();
+  const names = () => inventory.list().untracked.map((p) => p.name);
+  // Del menu de ejemplo solo los dos refrescos llevan inventario (propio).
+  assert.equal(names().length, 12);
+  assert.ok(names().includes('Agua fresca'));
+  assert.ok(!names().includes('Refresco 600 ml'));
+
+  inventory.saveItem({ name: 'Vaso', stockMin: 0 });
+  const vaso = inventory.list().items[0];
+  inventory.setProductItems({ productId: find('Agua fresca').id, itemIds: [vaso.id] });
+  assert.ok(!names().includes('Agua fresca')); // vinculado: ya descuenta
+  assert.equal(inventory.list().untracked.find((p) => p.name === 'Taco').category_name, 'Antojitos');
+
+  catalog.removeProduct(find('Taco').id);
+  assert.ok(!names().includes('Taco')); // eliminado: ya no se vende
+  inventory.removeItem({ id: vaso.id });
+  assert.ok(names().includes('Agua fresca')); // sin el inventario, vuelve a no descontar
+});
+
+test('un cobro repetido regresa la misma venta en vez de crear otra', async () => {
+  const { createOnce } = require('../src/main/once');
+  const { orders, cash, find, catalog } = setup();
+  cash.open({ openingCash: 0 });
+  const refresco = find('Refresco 600 ml'); // empieza en 24
+  const stock = () => catalog.listProducts().find((p) => p.id === refresco.id).stock;
+  const once = createOnce();
+  const payload = { requestId: 'cuenta-1', items: [{ productId: refresco.id, qty: 2 }], method: 'card' };
+  const print = (p) => JSON.stringify([p.id || null, p.items, p.method, p.cashReceived]);
+  const pay = (p) => once(p.requestId, print(p), async () => ({ order: orders.pay(p) }));
+
+  // Dos llamadas a la vez y una tercera despues: una sola venta.
+  const [a, b] = await Promise.all([pay(payload), pay(payload)]);
+  const c = await pay(payload);
+  assert.equal(a.order.id, b.order.id);
+  assert.equal(a.order.id, c.order.id);
+  assert.equal(stock(), 22);
+  assert.equal(orders.listSession().length, 1);
+
+  // Otra cuenta (otra clave) con lo mismo si es otra venta.
+  const other = await pay({ ...payload, requestId: 'cuenta-2' });
+  assert.notEqual(other.order.id, a.order.id);
+  assert.equal(stock(), 20);
+
+  // Misma clave con otro contenido no se confunde con la anterior.
+  const changed = await pay({ ...payload, items: [{ productId: refresco.id, qty: 1 }] });
+  assert.notEqual(changed.order.id, a.order.id);
+  assert.equal(stock(), 19);
+
+  // Un intento que falla no se recuerda: al corregirlo, se cobra.
+  const cashPay = { requestId: 'cuenta-3', items: [{ productId: refresco.id, qty: 1 }], method: 'cash', cashReceived: 100 };
+  await assert.rejects(() => pay(cashPay), /no cubre/);
+  assert.equal(stock(), 19);
+  const fixed = await pay({ ...cashPay, cashReceived: 5000 });
+  assert.equal(fixed.order.status, 'paid');
+  assert.equal(stock(), 18);
+
+  // Sin clave todo sigue como antes: cada llamada es una venta.
+  await pay({ items: [{ productId: refresco.id, qty: 1 }], method: 'card' });
+  await pay({ items: [{ productId: refresco.id, qty: 1 }], method: 'card' });
+  assert.equal(stock(), 16);
 });
 
 test('reporte de ventas del dia', () => {
@@ -412,6 +480,111 @@ test('respaldos: se conservan los mas recientes por fecha, no por nombre', () =>
   pruneBackups(dir, 'antes-de-', 2);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['antes-de-0.1.10-c.db', 'antes-de-0.1.11-d.db', 'pos-2026-otro.db']);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('una version retirada despues de descargada ya no se instala', () => {
+  const fs = require('original-fs');
+  const os = require('os');
+  const path = require('path');
+  const u = require('../src/main/update-state');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pos-updates-'));
+  const put = (version) => {
+    const content = `codigo ${version}`;
+    fs.writeFileSync(path.join(dir, `code-${version}.asar`), content);
+    const state = u.readState(dir);
+    state.current = { version, file: `code-${version}.asar`, sha256: u.hashOf(Buffer.from(content)) };
+    u.writeState(dir, state);
+  };
+
+  // Sin nada pendiente no hay nada que descartar.
+  assert.equal(u.dropPending(dir, '0.1.7'), null);
+
+  // Corre la 0.1.7 (por actualizacion, ya confirmada) y la 0.1.8 espera el reinicio.
+  put('0.1.7');
+  u.chooseUpdate(dir, '0.1.3');
+  u.confirmBoot(dir, '0.1.7');
+  put('0.1.8');
+  assert.equal(u.dropPending(dir, '0.1.8'), null); // si ya es la que corre, no es pendiente
+  assert.equal(u.dropPending(dir, '0.1.7'), '0.1.8'); // se retiro: fuera
+  assert.equal(fs.existsSync(path.join(dir, 'code-0.1.8.asar')), false);
+  assert.equal(u.readState(dir).current.version, '0.1.7');
+  assert.equal(u.chooseUpdate(dir, '0.1.3').version, '0.1.7'); // al reiniciar sigue en la 0.1.7
+  u.confirmBoot(dir, '0.1.7');
+  assert.equal(u.dropPending(dir, '0.1.7'), null); // repetirlo no hace nada
+
+  // Corre el codigo instalado (0.1.3) y la unica descarga se retira: queda el instalado.
+  const clean = fs.mkdtempSync(path.join(os.tmpdir(), 'pos-updates-'));
+  fs.writeFileSync(path.join(clean, 'code-0.1.8.asar'), 'codigo 0.1.8');
+  u.writeState(clean, { current: { version: '0.1.8', file: 'code-0.1.8.asar', sha256: u.hashOf(Buffer.from('codigo 0.1.8')) }, failed: [] });
+  assert.equal(u.dropPending(clean, '0.1.3'), '0.1.8');
+  assert.equal(u.chooseUpdate(clean, '0.1.3'), null);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(clean, { recursive: true, force: true });
+});
+
+test('respaldo previo a una version: sin copia no se migra', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const Database = require('better-sqlite3');
+  const { backupBeforeVersion } = require('../src/main/backups');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pos-data-'));
+  const rawDb = new Database(path.join(dataDir, 'pos.db'));
+  rawDb.exec("CREATE TABLE t (x); INSERT INTO t VALUES ('dato')");
+  const marker = () => fs.readFileSync(path.join(dataDir, 'last-version.txt'), 'utf8');
+  const copies = () => fs.readdirSync(path.join(dataDir, 'backups'));
+  fs.writeFileSync(path.join(dataDir, 'last-version.txt'), '0.1.8');
+
+  // Caso normal: copia hecha, revisada, y marcador actualizado.
+  let result = backupBeforeVersion({ dataDir, version: '0.1.9', rawDb, pendingMigrations: 1 });
+  assert.deepEqual(result, { previous: '0.1.8', warning: null });
+  assert.equal(marker(), '0.1.9');
+  assert.equal(copies().length, 1);
+  const copy = new Database(path.join(dataDir, 'backups', copies()[0]), { readonly: true });
+  assert.equal(copy.prepare('SELECT x FROM t').get().x, 'dato'); // la copia abre y trae los datos
+  copy.close();
+
+  // Misma version otra vez: no hace nada.
+  assert.deepEqual(backupBeforeVersion({ dataDir, version: '0.1.9', rawDb, pendingMigrations: 0 }), { previous: null, warning: null });
+  assert.equal(copies().length, 1);
+
+  // No se puede escribir la copia (aqui: "backups" es un archivo, no una carpeta).
+  fs.rmSync(path.join(dataDir, 'backups'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'backups'), 'estorbo');
+  const quiet = console.error;
+  console.error = () => {}; // el error esperado no ensucia la salida de las pruebas
+  try {
+    // Con una migracion pendiente: se detiene y el marcador no cambia.
+    assert.throws(() => backupBeforeVersion({ dataDir, version: '0.2.0', rawDb, pendingMigrations: 1 }), /copia de seguridad/);
+    assert.equal(marker(), '0.1.9');
+    // Sin migraciones: sigue, avisa, y como no escribe el marcador se reintenta despues.
+    result = backupBeforeVersion({ dataDir, version: '0.2.0', rawDb, pendingMigrations: 0 });
+    assert.equal(result.previous, '0.1.9');
+    assert.match(result.warning, /copia de seguridad/);
+    assert.equal(marker(), '0.1.9');
+  } finally {
+    console.error = quiet;
+  }
+  // Ya se puede escribir: el siguiente arranque saca la copia que faltaba.
+  fs.rmSync(path.join(dataDir, 'backups'));
+  assert.deepEqual(backupBeforeVersion({ dataDir, version: '0.2.0', rawDb, pendingMigrations: 0 }), { previous: '0.1.9', warning: null });
+  assert.equal(marker(), '0.2.0');
+
+  rawDb.close();
+
+  // openDatabase: si el paso previo falla, la base queda exactamente como estaba.
+  const fresh = path.join(dataDir, 'nueva.db');
+  assert.throws(() => openDatabase(fresh, { beforeMigrate: (db, info) => { assert.equal(info.pendingMigrations, 2); throw new Error('sin copia'); } }), /sin copia/);
+  const untouched = new Database(fresh);
+  assert.equal(untouched.pragma('user_version', { simple: true }), 0);
+  assert.equal(untouched.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table'").get().n, 0);
+  untouched.close();
+  // Y una base ya al dia no tiene migraciones pendientes.
+  openDatabase(fresh).close();
+  openDatabase(fresh, { beforeMigrate: (db, info) => assert.equal(info.pendingMigrations, 0) }).close();
+
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
 test('ticket de venta completo', () => {

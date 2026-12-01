@@ -250,6 +250,10 @@ small { font-size: 13px; font-weight: 400; }
 
 .card { padding: 14px 16px; background: var(--surface); border: 2px solid var(--line-soft); border-radius: 10px; }
 .card h2 { margin-top: 0; }
+/* Tarjeta de un renglon: texto a la izquierda, boton a la derecha. */
+.card-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.card-row p { line-height: 1.4; }
+.card-row .btn { flex: none; }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
 .button-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
 

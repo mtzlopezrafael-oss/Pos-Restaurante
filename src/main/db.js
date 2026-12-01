@@ -184,8 +184,9 @@ function seedIfEmpty(db) {
   })();
 }
 
-// beforeMigrate(db): se llama con la base ya abierta y ANTES de aplicar
-// migraciones; main.js lo usa para sacar una copia al estrenar version.
+// beforeMigrate(db, { pendingMigrations }): se llama con la base ya abierta y
+// ANTES de aplicar migraciones; main.js lo usa para sacar una copia al
+// estrenar version. Si lanza un error, la base no se migra.
 function openDatabase(file, { beforeMigrate } = {}) {
   const db = new Database(file);
   // WAL: las lecturas no bloquean a las escrituras y aguanta mejor un apagon.
@@ -194,7 +195,15 @@ function openDatabase(file, { beforeMigrate } = {}) {
   // que NORMAL, pero en una caja importa mas no perder la ultima venta.
   db.pragma('synchronous = FULL');
   db.pragma('foreign_keys = ON');
-  if (beforeMigrate) beforeMigrate(db);
+  if (beforeMigrate) {
+    const pendingMigrations = Math.max(0, MIGRATIONS.length - db.pragma('user_version', { simple: true }));
+    try {
+      beforeMigrate(db, { pendingMigrations });
+    } catch (error) {
+      db.close(); // no dejar el archivo abierto si no se va a seguir
+      throw error;
+    }
+  }
   migrate(db);
   seedIfEmpty(db);
   return db;

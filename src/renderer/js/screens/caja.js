@@ -1,7 +1,7 @@
 // Pantalla de caja: abrir turno, entradas y salidas de efectivo, ventas del
 // turno (reimprimir o cancelar) y cierre con arqueo.
 
-import { h, add, fill, money, plural, call, btn, toast, openModal, confirmDialog, clock, dayAndClock, METHOD } from '../ui.js';
+import { h, add, fill, money, plural, call, btn, toast, openModal, busyModal, confirmDialog, clock, dayAndClock, METHOD } from '../ui.js';
 import { numpadDialog, textDialog } from '../keyboard.js';
 
 let ctx = null;
@@ -162,12 +162,26 @@ function orderActions(order) {
 }
 
 async function closeSession(state) {
-  const countedCash = await numpadDialog({
-    title: 'Efectivo contado',
-    hint: `Cuenta todo el efectivo del cajón. Debe haber ${money(state.expectedCash)}.`,
-    okText: 'Continuar',
-  });
-  if (countedCash === null) return;
+  let countedCash;
+  for (;;) {
+    countedCash = await numpadDialog({
+      title: 'Efectivo contado',
+      hint: `Cuenta todo el efectivo del cajón. Debe haber ${money(state.expectedCash)}.`,
+      okText: 'Continuar',
+    });
+    if (countedCash === null) return;
+    if (countedCash > 0 || state.expectedCash <= 0) break;
+    // $0 con dinero esperado casi siempre es "Continuar" sin haber capturado
+    // nada, y el corte quedaria con todo el efectivo como faltante.
+    const zero = await confirmDialog({
+      title: 'No capturaste efectivo',
+      message: `Debe haber ${money(state.expectedCash)} en el cajón y capturaste $0.00. Si todavía no lo cuentas, regresa y captúralo.`,
+      okText: 'Cerrar con $0.00',
+      cancelText: 'Volver a contar',
+      danger: true,
+    });
+    if (zero) break;
+  }
 
   const diff = countedCash - state.expectedCash;
   const result = diff === 0 ? 'La caja cuadra.' : diff < 0 ? `Faltan ${money(-diff)}.` : `Sobran ${money(diff)}.`;
@@ -180,7 +194,16 @@ async function closeSession(state) {
   });
   if (!ok) return;
 
-  const { printError } = await call('cash.close', { countedCash });
+  // El cierre guarda el corte, saca el respaldo e imprime: puede tardar.
+  const unblock = busyModal('Cerrando caja…', 'Guardando el corte y el respaldo, e imprimiendo.');
+  let closed;
+  try {
+    closed = await call('cash.close', { countedCash });
+  } finally {
+    unblock();
+  }
+  const { printError, backupError } = closed;
   toast(printError ? `Caja cerrada. El corte no se imprimió: ${printError}` : 'Caja cerrada', printError ? 'error' : 'info');
+  if (backupError) toast(backupError, 'error');
   await render();
 }

@@ -107,6 +107,7 @@ call('settings.get')
     const info = await call('app.info');
     if (info.rolledBackFrom) toast(`La versión ${info.rolledBackFrom} no arrancó bien. Se regresó a la ${info.version}.`, 'error');
     else if (info.updatedFrom) toast(`Programa actualizado a la versión ${info.version}`);
+    if (info.backupWarning) toast(info.backupWarning, 'error');
     pollUpdate();
     setInterval(pollUpdate, 15000);
   })

@@ -12,11 +12,13 @@ const { ipcMain } = require('electron');
 const { UserError } = require('./errors');
 const ticket = require('./printer/ticket');
 const transports = require('./printer/transports');
+const { createOnce } = require('./once');
 
 function registerIpc({ services, dataDir, backup, quit, restart, updater, confirmHealthy, appInfo }) {
   const { catalog, orders, cash, inventory, reports, settings } = services;
 
   const print = (doc) => transports.send(doc, settings.get(), dataDir);
+  const payOnce = createOnce(); // un cobro repetido no crea otra venta (ver once.js)
 
   // Imprimir nunca debe tumbar una venta ya cobrada: si la impresora falla,
   // la venta queda guardada y la pantalla solo avisa.
@@ -43,17 +45,21 @@ function registerIpc({ services, dataDir, backup, quit, restart, updater, confir
     'orders.get': (p) => orders.get(p.id),
     'orders.save': (p) => orders.save(p),
     'orders.cancel': (p) => orders.cancel(p.id),
-    'orders.pay': async (p) => {
-      const order = orders.pay(p);
-      const config = settings.get();
-      const openDrawer = order.payment_method === 'cash' && config.drawerOnCash === '1';
-      let printError = null;
-      if (config.printOnPay === '1') {
-        printError = await tryPrint(() => ticket.saleTicket(order, config, { openDrawer }));
-      } else if (openDrawer) {
-        printError = await tryPrint(() => ticket.drawerPulse(config));
-      }
-      return { order, printError };
+    'orders.pay': (p) => {
+      // Mismo requestId y mismo contenido = el mismo cobro que llego otra vez.
+      const fingerprint = JSON.stringify([p.id || null, p.label || '', p.items, p.method, p.cashReceived]);
+      return payOnce(p.requestId, fingerprint, async () => {
+        const order = orders.pay(p);
+        const config = settings.get();
+        const openDrawer = order.payment_method === 'cash' && config.drawerOnCash === '1';
+        let printError = null;
+        if (config.printOnPay === '1') {
+          printError = await tryPrint(() => ticket.saleTicket(order, config, { openDrawer }));
+        } else if (openDrawer) {
+          printError = await tryPrint(() => ticket.drawerPulse(config));
+        }
+        return { order, printError };
+      });
     },
     'orders.reprint': async (p) => {
       const order = orders.get(p.id);
@@ -68,10 +74,18 @@ function registerIpc({ services, dataDir, backup, quit, restart, updater, confir
     'cash.addMovement': (p) => cash.addMovement(p),
     'cash.close': async (p) => {
       const summary = cash.close(p);
+      // Respaldo automatico de la base de datos en cada cierre de caja. Se
+      // espera a que termine: asi se puede avisar si fallo, y salir del
+      // programa justo despues del cierre no lo corta a la mitad.
+      let backupError = null;
+      try {
+        await backup();
+      } catch (error) {
+        console.error('Fallo el respaldo:', error);
+        backupError = 'No se pudo guardar el respaldo de la base de datos. Revisa el espacio en el disco.';
+      }
       const printError = await tryPrint(() => ticket.cashCloseTicket(summary, settings.get()));
-      // Respaldo automatico de la base de datos en cada cierre de caja.
-      backup().catch((error) => console.error('Fallo el respaldo:', error));
-      return { summary, printError };
+      return { summary, printError, backupError };
     },
 
     'inventory.list': () => inventory.list(),

@@ -20,7 +20,7 @@ const { createServices } = require('./services');
 const { registerIpc } = require('./ipc');
 const { createUpdater } = require('./updater');
 const { newer, markFailed } = require('./update-state');
-const { pruneBackups } = require('./backups');
+const { pruneBackups, backupBeforeVersion } = require('./backups');
 
 // Version del codigo que esta corriendo. No se usa app.getVersion(): esa es la
 // del programa instalado, y este codigo puede venir de una actualizacion.
@@ -68,31 +68,6 @@ if (!app.requestSingleInstanceLock()) {
     pruneBackups(folder, 'pos-', 30);
   }
 
-  // Al estrenar version (instalada a mano o por actualizacion automatica) se
-  // guarda una copia de la base tal como estaba, ANTES de que el codigo nuevo
-  // la toque. Regresa la version anterior, o null si no hubo cambio.
-  function backupBeforeNewVersion(dataDir, dbFile, rawDb) {
-    const marker = path.join(dataDir, 'last-version.txt');
-    let previous = null;
-    try {
-      previous = fs.readFileSync(marker, 'utf8').trim();
-    } catch (error) {
-      // primera vez que corre una version con este control
-    }
-    if (previous === version) return null;
-    try {
-      const folder = path.join(dataDir, 'backups');
-      fs.mkdirSync(folder, { recursive: true });
-      const name = `antes-de-${version}-${new Date().toISOString().replace(/[:.]/g, '-')}.db`;
-      rawDb.prepare('VACUUM INTO ?').run(path.join(folder, name)); // copia completa y consistente
-      pruneBackups(folder, 'antes-de-', 5);
-    } catch (error) {
-      console.error('No se pudo respaldar antes de estrenar version:', error);
-    }
-    fs.writeFileSync(marker, version);
-    return previous;
-  }
-
   function createWindow() {
     win = new BrowserWindow({
       width: 1024,
@@ -132,10 +107,18 @@ if (!app.requestSingleInstanceLock()) {
     const dbFile = path.join(dataDir, 'pos.db');
     const isNewInstall = !fs.existsSync(dbFile);
     let updatedFrom = null;
+    let backupWarning = null;
     db = openDatabase(dbFile, {
-      beforeMigrate(rawDb) {
-        if (isNewInstall) fs.writeFileSync(path.join(dataDir, 'last-version.txt'), version);
-        else updatedFrom = backupBeforeNewVersion(dataDir, dbFile, rawDb);
+      // Antes de que esta version toque la base: copia de como estaba. Si la
+      // copia falla y hay migraciones por aplicar, lanza un error y no se migra.
+      beforeMigrate(rawDb, { pendingMigrations }) {
+        if (isNewInstall) {
+          fs.writeFileSync(path.join(dataDir, 'last-version.txt'), version);
+          return;
+        }
+        const result = backupBeforeVersion({ dataDir, version, rawDb, pendingMigrations });
+        updatedFrom = result.previous;
+        backupWarning = result.warning;
       },
     });
 
@@ -161,6 +144,7 @@ if (!app.requestSingleInstanceLock()) {
         // de una MAS NUEVA es que esa fallo y el lanzador regreso a esta.
         updatedFrom: updatedFrom && !newer(updatedFrom, version) ? updatedFrom : null,
         rolledBackFrom: updatedFrom && newer(updatedFrom, version) ? updatedFrom : null,
+        backupWarning, // la copia previa a esta version no se pudo sacar
         dbFile,
         electron: process.versions.electron,
       },

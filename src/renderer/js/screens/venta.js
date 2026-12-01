@@ -8,7 +8,10 @@ import { ordered } from '../order.js';
 // captura alguien entra a otra pantalla y regresa.
 //   id    null = cuenta nueva; numero = cuenta abierta guardada en la base
 //   dirty hay cambios sin guardar
-const ticket = { id: null, label: '', items: [], dirty: false };
+//   requestId  clave de esta cuenta: viaja con el cobro para que el proceso
+//         principal reconozca un cobro repetido y no lo registre dos veces
+const newRequestId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const ticket = { id: null, label: '', items: [], dirty: false, requestId: newRequestId() };
 
 let categories = [];
 let products = [];
@@ -28,6 +31,7 @@ function resetTicket() {
   ticket.label = '';
   ticket.items = [];
   ticket.dirty = false;
+  ticket.requestId = newRequestId(); // cuenta nueva, clave nueva
 }
 
 export async function mount(container, context) {
@@ -245,6 +249,7 @@ async function discard() {
 
 const payload = () => ({
   id: ticket.id,
+  requestId: ticket.requestId,
   label: ticket.label,
   items: ticket.items.map(({ productId, qty, note }) => ({ productId, qty, note })),
 });
@@ -284,6 +289,7 @@ async function showOpenOrders() {
       ticket.id = full.id;
       ticket.label = full.label;
       ticket.dirty = false;
+      ticket.requestId = newRequestId();
       ticket.items = full.items.map((item) => {
         // Usa el precio vigente del producto, igual que hara el cobro.
         const current = products.find((p) => p.id === item.product_id);

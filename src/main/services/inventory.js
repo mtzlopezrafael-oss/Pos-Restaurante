@@ -36,7 +36,22 @@ module.exports = function createInventory(db) {
           ORDER BY low DESC, p.name COLLATE NOCASE`
       )
       .all();
-    return { items, products };
+    // Productos del menu que al venderse no descuentan de nada: ni llevan
+    // inventario propio ni estan vinculados a uno compartido. Muchos son asi a
+    // proposito (un sandwich no lleva vaso); la lista sirve para notar el que
+    // se quedo sin vincular por descuido, porque ese se vende sin dejar rastro.
+    const untracked = db
+      .prepare(
+        `SELECT p.id, p.name, c.name AS category_name, c.color AS category_color
+           FROM products p JOIN categories c ON c.id = p.category_id
+          WHERE p.active = 1 AND p.track_stock = 0
+            AND NOT EXISTS (SELECT 1 FROM product_stock_items l
+                              JOIN stock_items i ON i.id = l.item_id AND i.active = 1
+                             WHERE l.product_id = p.id)
+          ORDER BY c.sort, c.id, p.name COLLATE NOCASE`
+      )
+      .all();
+    return { items, products, untracked };
   }
 
   // Cuanto cambia el stock. type: 'purchase' suma qty, 'waste' resta qty,
@@ -97,21 +112,14 @@ module.exports = function createInventory(db) {
       after -= row.delta;
     }
 
-    // En un inventario compartido, que productos de esa cuenta lo usaron.
+    // En un inventario compartido se muestra la cuenta completa de cada venta.
+    // No se intenta decir cuales de sus productos lo usaron: la bitacora no lo
+    // guarda, y deducirlo con los vinculos de hoy puede senalar al producto
+    // equivocado si los vinculos cambiaron despues de esa venta.
     if (shared) {
-      const linesOf = db.prepare(
-        `SELECT oi.name, oi.qty,
-                EXISTS (SELECT 1 FROM product_stock_items l WHERE l.product_id = oi.product_id AND l.item_id = ?) AS linked
-           FROM order_items oi WHERE oi.order_id = ? ORDER BY oi.id`
-      );
+      const linesOf = db.prepare('SELECT name, qty FROM order_items WHERE order_id = ? ORDER BY id');
       for (const row of rows) {
-        if (row.order_id == null) continue;
-        const lines = linesOf.all(id, row.order_id);
-        const mine = lines.filter((line) => line.linked);
-        const pieces = mine.reduce((sum, line) => sum + line.qty, 0);
-        // Si los productos vinculados hoy no explican la cantidad (los vinculos
-        // cambiaron despues de esa venta), se muestra la cuenta completa.
-        row.lines = (pieces === Math.abs(row.delta) ? mine : lines).map(({ name, qty }) => ({ name, qty }));
+        if (row.order_id != null) row.lines = linesOf.all(row.order_id);
       }
     }
 

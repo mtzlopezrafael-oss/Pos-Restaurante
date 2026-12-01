@@ -115,4 +115,28 @@ function markFailed(dir, version) {
   writeState(dir, state);
 }
 
-module.exports = { VERSION, BUNDLE, compareVersions, newer, hashOf, sha256, readState, writeState, chooseUpdate, confirmBoot, markFailed };
+// Descarta una descarga pendiente: una version mas nueva que la que esta
+// corriendo, ya bajada y esperando al siguiente reinicio. Se usa cuando esa
+// version se retiro (se publico y luego se quito de latest.json): sin esto, la
+// terminal que ya la habia descargado la instalaria de todos modos al
+// reiniciar. Regresa la version descartada, o null si no habia pendiente.
+function dropPending(dir, runningVersion) {
+  const state = readState(dir);
+  if (!state.current || !VERSION.test(state.current.version || '') || !newer(state.current.version, runningVersion)) return null;
+  const dropped = state.current;
+  // Lo que debe arrancar la proxima vez: la ultima que funciono, si no es
+  // tambien mas nueva que esta; si no hay, el codigo instalado.
+  state.current = state.good && !newer(state.good.version, runningVersion) ? state.good : null;
+  state.boot = null;
+  writeState(dir, state);
+  if (BUNDLE.test(dropped.file || '')) {
+    try {
+      fs.unlinkSync(path.join(dir, dropped.file));
+    } catch (error) {
+      // ya no estaba, o Windows lo tiene abierto: la limpieza normal lo borra despues
+    }
+  }
+  return dropped.version;
+}
+
+module.exports = { VERSION, BUNDLE, compareVersions, newer, hashOf, sha256, readState, writeState, chooseUpdate, confirmBoot, markFailed, dropPending };

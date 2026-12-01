@@ -10,7 +10,7 @@ Windows más nuevos), todo local: una sola computadora, sin servidor y sin inter
 - **Cobro**: efectivo (con cambio y billetes sugeridos), tarjeta o transferencia.
 - **Caja**: fondo inicial, entradas y salidas de efectivo, cierre con arqueo, reimpresión y cancelación de ventas.
 - **Productos**: alta y edición del menú. "Juntar parecidos" acomoda la lista (aquí y en Venta) para que queden juntos los nombres que comparten palabras; solo cambia el orden en pantalla.
-- **Inventario**: propio de un producto (refrescos, agua) o compartido: un inventario como "Vaso 1/2 litro" al que se vinculan varios productos, y vender cualquiera descuenta del mismo. Se descuenta al cobrar y se regresa al cancelar. Al tocar la cantidad de un inventario se ven sus movimientos: qué venta (folio) la bajó, entradas, mermas y conteos, con lo que quedó después de cada uno.
+- **Inventario**: propio de un producto (refrescos, agua) o compartido: un inventario como "Vaso 1/2 litro" al que se vinculan varios productos, y vender cualquiera descuenta del mismo. Se descuenta al cobrar y se regresa al cancelar. Al tocar la cantidad de un inventario se ven sus movimientos: qué venta (folio) la bajó, entradas, mermas y conteos, con lo que quedó después de cada uno. La pantalla también avisa cuántos productos no descuentan de ningún inventario y deja vincularlos ahí mismo.
 - **Reportes**: vendido, forma de pago, por día y lo más vendido.
 - **Ticket y cajón**: comandos ESC/POS directos a la impresora térmica; el cajón se abre por la impresora.
 
@@ -170,8 +170,8 @@ no edites una que ya se aplicó.
 
 ## Qué está probado y qué no
 
-Probado en Electron 22.3.27 real (Linux, pantalla virtual de 1024x768): las 12
-pruebas de lógica, el flujo completo en la interfaz (cuenta, mesa, cobro, caja,
+Probado en Electron 22.3.27 real (Linux, pantalla virtual de 1024x768): las
+pruebas de lógica (`npm test`), el flujo completo en la interfaz (cuenta, mesa, cobro, caja,
 inventario, reportes, cierre) y que la app empaquetada abre la base de datos.
 
 **No probado**: nada en un Windows 7 físico, el instalador `.exe`, ni la impresión
@@ -180,7 +180,17 @@ están verificados; el envío a la impresora hay que probarlo en la terminal.
 
 ## Pendientes conocidos
 
-- No hay usuarios ni PIN: cualquiera puede entrar a Productos, Ajustes o cancelar ventas.
+Varios salieron de dos revisiones externas del código (diciembre de 2026). Los
+que necesitan columnas nuevas en la base de datos están sin hacer a propósito.
+
+- No hay usuarios ni PIN: cualquiera puede entrar a Productos, Ajustes o cancelar ventas, y ningún movimiento guarda quién lo hizo.
+- El historial de un inventario compartido muestra la cuenta completa de cada venta, no cuál de sus productos lo descontó: la bitácora no guarda el renglón. Tampoco guarda cuánto se capturó en un conteo (se deduce del saldo).
+- El cobro repetido se reconoce en memoria (`src/main/once.js`), no en la base: no cubre un reintento hecho después de reiniciar el programa.
+- Los vínculos de inventario se leen al cobrar, no al guardar la cuenta: cambiarlos con una mesa abierta cambia lo que esa mesa descuenta. Contar inventario con mesas abiertas ya servidas descuenta doble al cobrarlas.
+- Cancelar una venta regresa siempre su inventario, aunque el producto ya se haya consumido, y la saca del reporte del día en que se cobró.
+- Guardar un producto y sus vínculos son dos operaciones: si la segunda falla, el producto queda guardado sin vínculos.
+- Un producto eliminado que ya estaba en una cuenta todavía se puede cobrar.
+- Las actualizaciones verifican tamaño y SHA-256, pero no llevan firma: quien pueda escribir en el repositorio puede publicar código que las terminales aceptan.
 - El inventario compartido descuenta 1 pieza por producto vendido; todavía no hay recetas con cantidades (la columna `qty` ya existe en `product_stock_items`).
 - No factura (CFDI) y no imprime comanda aparte para cocina.
 - Sin pagos mixtos (parte efectivo, parte tarjeta), propinas ni descuentos.
